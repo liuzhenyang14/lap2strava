@@ -18,5 +18,6 @@ Thumbs.db
 # Keystores / local secrets
 *.jks
 *.keystore
+keystore.properties
 *.env
 settings.ini
