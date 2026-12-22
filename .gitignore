@@ -1,0 +1,22 @@
+# Android / Gradle
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Keystores / local secrets
+*.jks
+*.keystore
+*.env
+settings.ini
