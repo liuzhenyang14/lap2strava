@@ -3,6 +3,7 @@ package com.personal.onelapsync.data.onelap
 import android.util.Base64
 import com.personal.onelapsync.data.model.OnelapActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -134,13 +135,37 @@ class OnelapClient {
         }
 
     /**
-     * Best-effort trigger for OTM cloud sync (same call u.onelap.cn/recordPage makes on load)
-     * so newly uploaded bike computer rides appear in /api/otm/ride_record/list without
-     * needing to open the web portal first.
+     * Triggers OTM cloud sync just like u.onelap.cn/recordPage does on load:
+     *   1) GET /api/otm/ride_record/sync_state -> checks data.need_sync
+     *   2) If need_sync is true, calls /api/otm/ride_record/capability_list
+     *      (GET, falling back to signed POST if 405), which triggers OTM backfill
+     *      from Onelap cloud into the OTM ride_record table.
+     *   3) Briefly polls sync_state until need_sync becomes false (or max ~2s).
      */
-    private fun triggerOtmSyncIfNeeded(session: OnelapSession) {
+    private suspend fun triggerOtmSyncIfNeeded(session: OnelapSession, apiKey: String) {
+        val state1 = fetchSyncState(session)
+        val needSync = state1?.optBoolean("need_sync", true) ?: true
+        if (!needSync) return
+
+        // Call capability_list (GET first; fallback to signed POST if 405)
+        callCapabilityList(session, apiKey)
+
+        // Wait briefly if OTM reports pending / still needing sync
+        repeat(3) {
+            delay(500)
+            val state = fetchSyncState(session) ?: return
+            val stillNeeded = state.optBoolean("need_sync", false)
+            val pending = state.optInt("pending", 0)
+            val reason = state.optCleanString("reason")
+            if ((!stillNeeded && pending <= 0) || reason == "throttle") {
+                return
+            }
+        }
+    }
+
+    private fun fetchSyncState(session: OnelapSession): JSONObject? {
         val url = "$APP_BASE_URL/api/otm/ride_record/sync_state"
-        runCatching {
+        return runCatching {
             val req = Request.Builder()
                 .url(url)
                 .get()
@@ -151,7 +176,44 @@ class OnelapClient {
                 .header("User-Agent", USER_AGENT)
                 .build()
             client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                JSONObject(body).optJSONObject("data")
+            }
+        }.getOrNull()
+    }
+
+    private fun callCapabilityList(session: OnelapSession, apiKey: String) {
+        val url = "$APP_BASE_URL/api/otm/ride_record/capability_list"
+        runCatching {
+            val getReq = Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Origin", APP_BASE_URL)
+                .header("Referer", "$APP_BASE_URL/recordPage")
+                .header("Authorization", session.token)
+                .header("User-Agent", USER_AGENT)
+                .build()
+            val status = client.newCall(getReq).execute().use { resp ->
                 resp.body?.close()
+                resp.code
+            }
+            if (status == 405) {
+                val (nonce, timestamp, sign) = computeSignature(emptyMap(), apiKey.trim())
+                val postReq = Request.Builder()
+                    .url(url)
+                    .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Origin", APP_BASE_URL)
+                    .header("Referer", "$APP_BASE_URL/recordPage")
+                    .header("Authorization", session.token)
+                    .header("nonce", nonce)
+                    .header("timestamp", timestamp)
+                    .header("sign", sign)
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+                client.newCall(postReq).execute().use { it.body?.close() }
             }
         }
     }
@@ -159,21 +221,21 @@ class OnelapClient {
     /**
      * Fetches ride records from domestic Onelap signed OTM API:
      *   POST https://u.onelap.cn/api/otm/ride_record/list
-     *   payload = {"page": page, "limit": 20}
+     *   payload = {"page": page, "limit": 50}
      */
     suspend fun fetchRecentActivities(apiKey: String, page: Int = 1): Result<List<OnelapActivity>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val session = currentSession ?: error("尚未登录顽鹿账号")
-                if (page == 1) {
-                    triggerOtmSyncIfNeeded(session)
-                }
                 val trimmedKey = apiKey.trim()
                 if (trimmedKey.isBlank()) {
                     error("请先在「设置」中填入顽鹿 API Key（用于接口签名）")
                 }
+                if (page == 1) {
+                    triggerOtmSyncIfNeeded(session, trimmedKey)
+                }
 
-                val limit = 20
+                val limit = 50
                 val signParams = linkedMapOf(
                     "page" to page.toString(),
                     "limit" to limit.toString()
