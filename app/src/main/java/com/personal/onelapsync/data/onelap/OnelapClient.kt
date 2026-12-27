@@ -186,35 +186,26 @@ class OnelapClient {
     private fun callCapabilityList(session: OnelapSession, apiKey: String) {
         val url = "$APP_BASE_URL/api/otm/ride_record/capability_list"
         runCatching {
-            val getReq = Request.Builder()
+            val uid = session.uid.trim()
+            val signParams = if (uid.isNotBlank()) mapOf("uid" to uid) else emptyMap()
+            val (nonce, timestamp, sign) = computeSignature(signParams, apiKey.trim())
+            val bodyJson = JSONObject().apply {
+                if (uid.isNotBlank()) put("uid", uid)
+            }.toString()
+
+            val postReq = Request.Builder()
                 .url(url)
-                .get()
+                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
                 .header("Accept", "application/json, text/plain, */*")
                 .header("Origin", APP_BASE_URL)
                 .header("Referer", "$APP_BASE_URL/recordPage")
                 .header("Authorization", session.token)
+                .header("nonce", nonce)
+                .header("timestamp", timestamp)
+                .header("sign", sign)
                 .header("User-Agent", USER_AGENT)
                 .build()
-            val status = client.newCall(getReq).execute().use { resp ->
-                resp.body?.close()
-                resp.code
-            }
-            if (status == 405) {
-                val (nonce, timestamp, sign) = computeSignature(emptyMap(), apiKey.trim())
-                val postReq = Request.Builder()
-                    .url(url)
-                    .post("{}".toRequestBody(JSON_MEDIA_TYPE))
-                    .header("Accept", "application/json, text/plain, */*")
-                    .header("Origin", APP_BASE_URL)
-                    .header("Referer", "$APP_BASE_URL/recordPage")
-                    .header("Authorization", session.token)
-                    .header("nonce", nonce)
-                    .header("timestamp", timestamp)
-                    .header("sign", sign)
-                    .header("User-Agent", USER_AGENT)
-                    .build()
-                client.newCall(postReq).execute().use { it.body?.close() }
-            }
+            client.newCall(postReq).execute().use { it.body?.close() }
         }
     }
 
