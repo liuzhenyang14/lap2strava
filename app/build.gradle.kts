@@ -20,7 +20,7 @@ android {
         applicationId = "com.personal.onelapsync"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
+        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 2
         versionName = "1.0.1"
     }
 
@@ -31,7 +31,7 @@ android {
         val kPass = System.getenv("KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
         if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !kAlias.isNullOrBlank() && !kPass.isNullOrBlank()) {
             create("release") {
-                storeFile = rootProject.file(ksPath)
+                storeFile = file(ksPath)
                 storePassword = ksPass
                 keyAlias = kAlias
                 keyPassword = kPass
